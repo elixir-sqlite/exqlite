@@ -94,6 +94,10 @@ defmodule Exqlite.Sqlite3 do
 
   @doc """
   Closes the database and releases any underlying resources.
+
+  If a transaction is open, close rolls it back before releasing the handle.
+  A statement that has been stepped and not reset is reset first, so an
+  interrupt left by `cancel/1` does not abort that rollback.
   """
   @spec close(db() | nil) :: :ok | {:error, reason()}
   def close(nil), do: :ok

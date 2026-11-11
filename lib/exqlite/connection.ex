@@ -196,8 +196,12 @@ defmodule Exqlite.Connection do
     * `Exqlite.Sqlite3.cancel/1` is stronger: it also wakes the custom busy
       handler if the connection is sleeping while waiting on a lock.
 
-  Connection teardown uses `cancel/1` so DBConnection timeouts and disconnects
-  can break out of both long-running statements and busy waits.
+  Connection teardown calls `cancel/1`, then `close/1`. `cancel/1` breaks out
+  of a running statement or a busy wait so `close/1` can take the connection
+  lock. `close/1` resets any stepped statement before it rolls back an open
+  transaction, so the interrupt from `cancel/1` does not abort the rollback.
+  `disconnect/2` returns `:ok` even when `close/1` fails, and logs the close
+  error.
 
   [1]: https://www.sqlite.org/pragma.html
   """
@@ -242,9 +246,18 @@ defmodule Exqlite.Connection do
     # See: https://github.com/elixir-sqlite/exqlite/issues/192
     Sqlite3.cancel(db)
 
+    # DBConnection matches on `:ok`. Returning an error crashes the
+    # connection process and counts toward the pool restart limit.
     case Sqlite3.close(db) do
-      :ok -> :ok
-      {:error, reason} -> {:error, %Error{message: to_string(reason)}}
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "Exqlite.Connection failed to close the database during disconnect: #{reason}"
+        )
+
+        :ok
     end
   end
 

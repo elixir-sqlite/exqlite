@@ -270,6 +270,59 @@ defmodule Exqlite.ConnectionTest do
       assert :ok == Connection.disconnect(true, conn)
       assert Agent.get(pid, &Function.identity/1) == 1
     end
+
+    test "disconnect rolls back a transaction that still has a stepped statement" do
+      path = Temp.path!()
+
+      try do
+        {:ok, state} = Connection.connect(database: path, journal_mode: :wal)
+
+        :ok =
+          Sqlite3.execute(state.db, "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT)")
+
+        :ok = Sqlite3.execute(state.db, "INSERT INTO t (a) VALUES ('committed')")
+        :ok = Sqlite3.execute(state.db, "BEGIN IMMEDIATE")
+        :ok = Sqlite3.execute(state.db, "INSERT INTO t (a) VALUES ('uncommitted')")
+
+        {:ok, stmt} = Sqlite3.prepare(state.db, "SELECT id, a FROM t ORDER BY id")
+        assert {:row, [1, "committed"]} = Sqlite3.step(state.db, stmt)
+
+        assert :ok = Connection.disconnect(:shutdown, state)
+
+        {:ok, other} = Sqlite3.open(path)
+        :ok = Sqlite3.set_busy_timeout(other, 0)
+        assert :ok = Sqlite3.execute(other, "INSERT INTO t (a) VALUES ('after close')")
+
+        {:ok, check} = Sqlite3.prepare(other, "SELECT a FROM t ORDER BY id")
+        assert {:ok, [["committed"], ["after close"]]} = Sqlite3.fetch_all(other, check)
+        :ok = Sqlite3.close(other)
+      after
+        File.rm(path)
+        File.rm(path <> "-wal")
+        File.rm(path <> "-shm")
+      end
+    end
+
+    test "returns :ok when close fails" do
+      path = Temp.path!()
+
+      try do
+        {:ok, state} = Connection.connect(database: path)
+        :ok = Sqlite3.execute(state.db, "BEGIN IMMEDIATE")
+        :ok = Sqlite3.set_authorizer(state.db, [:transaction])
+
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert :ok = Connection.disconnect(:shutdown, state)
+          end)
+
+        assert log =~ "not authorized"
+      after
+        File.rm(path)
+        File.rm(path <> "-wal")
+        File.rm(path <> "-shm")
+      end
+    end
   end
 
   describe ".handle_execute/4" do

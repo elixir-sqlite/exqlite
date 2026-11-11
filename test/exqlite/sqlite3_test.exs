@@ -143,6 +143,40 @@ defmodule Exqlite.Sqlite3Test do
       :ok = Sqlite3.close(conn)
       :ok = Sqlite3.close(conn)
     end
+
+    test "cancel then close rolls back a transaction that still has a stepped statement" do
+      path = Temp.path!()
+
+      try do
+        {:ok, writer} = Sqlite3.open(path)
+        :ok = Sqlite3.execute(writer, "PRAGMA journal_mode = WAL")
+        :ok = Sqlite3.execute(writer, "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT)")
+        :ok = Sqlite3.execute(writer, "INSERT INTO t (a) VALUES ('committed')")
+
+        :ok = Sqlite3.execute(writer, "BEGIN IMMEDIATE")
+        :ok = Sqlite3.execute(writer, "INSERT INTO t (a) VALUES ('uncommitted')")
+
+        {:ok, stmt} = Sqlite3.prepare(writer, "SELECT id, a FROM t ORDER BY id")
+        assert {:row, [1, "committed"]} = Sqlite3.step(writer, stmt)
+
+        :ok = Sqlite3.cancel(writer)
+        assert :ok = Sqlite3.close(writer)
+
+        {:ok, other} = Sqlite3.open(path)
+        :ok = Sqlite3.set_busy_timeout(other, 0)
+
+        assert :ok = Sqlite3.execute(other, "INSERT INTO t (a) VALUES ('after close')")
+
+        {:ok, check} = Sqlite3.prepare(other, "SELECT a FROM t ORDER BY id")
+        assert {:ok, [["committed"], ["after close"]]} = Sqlite3.fetch_all(other, check)
+
+        :ok = Sqlite3.close(other)
+      after
+        File.rm(path)
+        File.rm(path <> "-wal")
+        File.rm(path <> "-shm")
+      end
+    end
   end
 
   describe ".execute/2" do

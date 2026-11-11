@@ -614,6 +614,58 @@ exqlite_open(ErlNifEnv* env, int argc, const ERL_NIF_TERM argv[])
     return make_ok_tuple(env, result);
 }
 
+// sqlite3_interrupt() stays armed while a statement is still stepped.
+// cancel() before close() leaves that flag set, so ROLLBACK is interrupted
+// too and the write lock stays held. Resetting the statements drops the
+// running count. The next sqlite3_exec then clears the flag itself.
+static void
+connection_reset_statements(sqlite3* db)
+{
+    sqlite3_stmt* stmt = NULL;
+
+    while ((stmt = sqlite3_next_stmt(db, stmt)) != NULL) {
+        sqlite3_reset(stmt);
+    }
+}
+
+static void
+connection_clear_cancelled(connection_t* conn)
+{
+    enif_mutex_lock(conn->interrupt_mutex);
+    conn->cancelled = 0;
+    enif_mutex_unlock(conn->interrupt_mutex);
+}
+
+// SQLITE_OK means the connection is in autocommit, including when no
+// transaction was open. A concurrent cancel() can interrupt ROLLBACK;
+// clear the flag and try again. Other errors are returned as-is.
+static int
+connection_rollback_if_open(connection_t* conn)
+{
+    int rc = SQLITE_OK;
+    int attempt;
+
+    for (attempt = 0; attempt < 4; attempt++) {
+        if (sqlite3_get_autocommit(conn->db) != 0) {
+            return SQLITE_OK;
+        }
+
+        connection_clear_cancelled(conn);
+        connection_reset_statements(conn->db);
+
+        if (sqlite3_get_autocommit(conn->db) != 0) {
+            return SQLITE_OK;
+        }
+
+        rc = sqlite3_exec(conn->db, "ROLLBACK;", NULL, NULL, NULL);
+        if (rc != SQLITE_INTERRUPT) {
+            return rc;
+        }
+    }
+
+    return rc;
+}
+
 ///
 /// Closes an SQLite database
 ///
@@ -646,15 +698,12 @@ exqlite_close(ErlNifEnv* env, int argc, const ERL_NIF_TERM argv[])
         return am_ok;
     }
 
-    int autocommit = sqlite3_get_autocommit(conn->db);
-    if (autocommit == 0) {
-        rc = sqlite3_exec(conn->db, "ROLLBACK;", NULL, NULL, NULL);
-        if (rc != SQLITE_OK) {
-            ERL_NIF_TERM error = make_sqlite3_error_tuple(env, rc, conn->db);
-            connection_clear_caller(conn);
-            connection_release_lock(conn);
-            return error;
-        }
+    rc = connection_rollback_if_open(conn);
+    if (rc != SQLITE_OK) {
+        ERL_NIF_TERM error = make_sqlite3_error_tuple(env, rc, conn->db);
+        connection_clear_caller(conn);
+        connection_release_lock(conn);
+        return error;
     }
 
     // Hold interrupt_mutex across close+NULL so that any concurrent
