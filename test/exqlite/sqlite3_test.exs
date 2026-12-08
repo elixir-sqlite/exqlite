@@ -1029,13 +1029,10 @@ defmodule Exqlite.Sqlite3Test do
     test "can receive errors", %{conn: conn} do
       assert :ok = Sqlite3.set_log_hook(self())
 
-      assert {:error, reason} = Sqlite3.prepare(conn, "some invalid sql")
-      assert reason == "near \"some\": syntax error"
+      assert {:error, "near \"some\": syntax error"} =
+               Sqlite3.prepare(conn, "some invalid sql")
 
-      assert_receive {:log, rc, msg}
-      assert rc == 1
-      assert msg == "near \"some\": syntax error in \"some invalid sql\""
-      refute_receive _anything_else
+      assert_syntax_error_log("some invalid sql")
     end
 
     test "only one pid can listen at a time", %{conn: conn} do
@@ -1044,16 +1041,19 @@ defmodule Exqlite.Sqlite3Test do
       task =
         Task.async(fn ->
           :ok = Sqlite3.set_log_hook(self())
-          assert {:error, reason} = Sqlite3.prepare(conn, "some invalid sql")
-          assert reason == "near \"some\": syntax error"
-          assert_receive {:log, rc, msg}
-          assert rc == 1
-          assert msg == "near \"some\": syntax error in \"some invalid sql\""
-          refute_receive _anything_else
+
+          assert {:error, "near \"some\": syntax error"} =
+                   Sqlite3.prepare(conn, "some invalid sql")
+
+          assert_syntax_error_log("some invalid sql")
         end)
 
       Task.await(task)
-      refute_receive _anything_else
+
+      # The hook is process-global, so a notice from another connection is
+      # not evidence that two pids received this statement's log.
+      refute_receive {:log, 1, "near \"some\": syntax error in \"some invalid sql\""},
+                     200
     end
 
     test "receives notifications from all connections", %{conn: conn1} do
@@ -1062,16 +1062,10 @@ defmodule Exqlite.Sqlite3Test do
       on_exit(fn -> Sqlite3.close(conn2) end)
 
       assert {:error, _reason} = Sqlite3.prepare(conn1, "some invalid sql 1")
-      assert_receive {:log, rc, msg}
-      assert rc == 1
-      assert msg == "near \"some\": syntax error in \"some invalid sql 1\""
-      refute_receive _anything_else
+      assert_syntax_error_log("some invalid sql 1")
 
       assert {:error, _reason} = Sqlite3.prepare(conn2, "some invalid sql 2")
-      assert_receive {:log, rc, msg}
-      assert rc == 1
-      assert msg == "near \"some\": syntax error in \"some invalid sql 2\""
-      refute_receive _anything_else
+      assert_syntax_error_log("some invalid sql 2")
     end
   end
 
@@ -1797,70 +1791,87 @@ defmodule Exqlite.Sqlite3Test do
 
     test "a statement dropped during a busy call does not keep a WAL read mark" do
       path = Temp.path!()
+      parent = self()
+      {:ok, holder} = Sqlite3.open(path)
+      {:ok, waiter} = Sqlite3.open(path)
 
-      try do
-        {:ok, holder} = Sqlite3.open(path)
-        {:ok, waiter} = Sqlite3.open(path)
-
-        :ok = Sqlite3.execute(holder, "PRAGMA journal_mode=WAL")
-        :ok = Sqlite3.execute(holder, "CREATE TABLE t (id INTEGER PRIMARY KEY)")
-        :ok = Sqlite3.execute(holder, "INSERT INTO t VALUES (1)")
-
-        parent = self()
-
-        reader =
-          spawn(fn ->
-            {:ok, stmt} = Sqlite3.prepare(waiter, "SELECT id FROM t")
-            {:row, [1]} = Sqlite3.step(waiter, stmt)
-            send(parent, :stepped)
-
-            receive do
-              :drop -> :ok
-            end
-
-            _ = stmt
-          end)
-
-        assert_receive :stepped, 1_000
-
-        # A write upgrade of this open read returns SQLITE_BUSY_SNAPSHOT and
-        # does not enter the busy handler. Hold the connection mutex with a
-        # long read instead, so the dropped statement has to be queued.
-        waiter_pid =
-          spawn(fn ->
-            result =
-              Sqlite3.execute(
-                waiter,
-                "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000000) SELECT max(x) FROM c"
-              )
-
-            send(parent, {:waiter, result})
-          end)
-
-        assert await_busy(waiter_pid) == :blocked
-
-        drop_ref = Process.monitor(reader)
-        send(reader, :drop)
-        assert_receive {:DOWN, ^drop_ref, :process, ^reader, :normal}, 1_000
-
-        assert_receive {:waiter, :ok}, 5_000
-
-        # No further call on waiter. Finalize has to have run when the long
-        # read released the connection mutex. RESTART, unlike PASSIVE, returns
-        # SQLITE_BUSY while any reader still holds a WAL read mark.
-        :ok = Sqlite3.set_busy_timeout(holder, 0)
-        {:ok, checkpoint} = Sqlite3.prepare(holder, "PRAGMA wal_checkpoint(RESTART)")
-        assert {:row, [0, _, _]} = Sqlite3.step(holder, checkpoint)
-        :ok = Sqlite3.release(holder, checkpoint)
-
-        assert :ok = Sqlite3.close(waiter)
-        assert :ok = Sqlite3.close(holder)
-      after
+      # Interrupt before close, then delete. Deleting while the query still
+      # has the file open logs SQLITE_WARNING and fails later log-hook tests.
+      on_exit(fn ->
+        Sqlite3.interrupt(waiter)
+        Sqlite3.close(waiter)
+        Sqlite3.close(holder)
         File.rm(path)
         File.rm(path <> "-wal")
         File.rm(path <> "-shm")
-      end
+      end)
+
+      :ok = Sqlite3.execute(holder, "PRAGMA journal_mode=WAL")
+      :ok = Sqlite3.execute(holder, "CREATE TABLE t (id INTEGER PRIMARY KEY)")
+      :ok = Sqlite3.execute(holder, "INSERT INTO t VALUES (1)")
+
+      reader =
+        spawn(fn ->
+          {:ok, stmt} = Sqlite3.prepare(waiter, "SELECT id FROM t")
+          {:row, [1]} = Sqlite3.step(waiter, stmt)
+          send(parent, :stepped)
+
+          receive do
+            :drop -> :ok
+          end
+
+          _ = stmt
+        end)
+
+      assert_receive :stepped, 1_000
+
+      # A write upgrade of this open read returns SQLITE_BUSY_SNAPSHOT and
+      # does not enter the busy handler. Hold the connection mutex with a
+      # query that runs until interrupted, so the dropped statement has to
+      # be queued. A fixed iteration count finishes too soon on a fast
+      # machine and too late on CI.
+      waiter_pid =
+        spawn(fn ->
+          result =
+            Sqlite3.execute(
+              waiter,
+              "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 1000000000) SELECT max(x) FROM c"
+            )
+
+          send(parent, {:waiter, result})
+        end)
+
+      assert await_busy(waiter_pid) == :blocked
+
+      drop_ref = Process.monitor(reader)
+      send(reader, :drop)
+      assert_receive {:DOWN, ^drop_ref, :process, ^reader, :normal}, 1_000
+
+      # Ending the call releases the connection mutex and drains the queued
+      # finalize. Waiting for the query to finish on its own is not bounded.
+      :ok = Sqlite3.interrupt(waiter)
+      assert_receive {:waiter, {:error, "interrupted"}}, 2_000
+
+      # No further call on waiter. Finalize has to have run when the long
+      # read released the connection mutex. RESTART, unlike PASSIVE, returns
+      # SQLITE_BUSY while any reader still holds a WAL read mark.
+      :ok = Sqlite3.set_busy_timeout(holder, 0)
+      {:ok, checkpoint} = Sqlite3.prepare(holder, "PRAGMA wal_checkpoint(RESTART)")
+      assert {:row, [0, _, _]} = Sqlite3.step(holder, checkpoint)
+      :ok = Sqlite3.release(holder, checkpoint)
+
+      assert :ok = Sqlite3.close(waiter)
+      assert :ok = Sqlite3.close(holder)
     end
+  end
+
+  # Match the syntax-error log and ignore other SQLITE notices. The hook
+  # is process-global, so a blanket refute_receive fails when another
+  # connection logs while this test is running.
+  defp assert_syntax_error_log(sql) do
+    msg = "near \"some\": syntax error in \"" <> sql <> "\""
+    assert_receive {:log, 1, ^msg}, 1_000
+    refute_receive {:log, 1, ^msg}, 100
   end
 
   defp await_busy(pid) do
