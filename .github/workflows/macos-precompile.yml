@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   precompile:
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       MIX_ENV: prod
       CC_PRECOMPILER_PRECOMPILE_ONLY_LOCAL: "true"
