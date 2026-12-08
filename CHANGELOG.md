@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.44.0
+
 - fixed: Close resets a stepped statement before `ROLLBACK`, so a cancel during disconnect does not leave the transaction open. See [#362](https://github.com/elixir-sqlite/exqlite/issues/362).
 - fixed: `disconnect/2` returns `:ok` when close fails, and logs the close error. See [#362](https://github.com/elixir-sqlite/exqlite/issues/362).
 - changed: Stop requesting OTP 24 (NIF 2.16) precompiled artifacts. Elixir 1.17 requires OTP 25+, and those artifacts are not published.
