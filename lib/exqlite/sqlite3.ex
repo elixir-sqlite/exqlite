@@ -189,14 +189,14 @@ defmodule Exqlite.Sqlite3 do
   def changes(conn), do: Sqlite3NIF.changes(conn)
 
   @doc """
-    Prepare an SQL statement.
-    Takes a connection to the database as the first argument,
-    and a string of an SQL statement as second argument.
+  Prepare an SQL statement.
+  Takes a connection to the database as the first argument, and a string of an
+  SQL statement as second argument.
 
-    ## Examples
+  ## Examples
 
-        iex> {:ok, conn} = Exqlite.Sqlite3.open("my.db")
-        iex>  {:ok, stmt} = Exqlite.Sqlite3.prepare(conn, "SELECT * FROM items")
+      {:ok, conn} = Exqlite.Sqlite3.open("my.db")
+      {:ok, stmt} = Exqlite.Sqlite3.prepare(conn, "SELECT * FROM items")
   """
   @spec prepare(db(), String.t()) :: {:ok, statement()} | {:error, reason()}
   def prepare(conn, sql), do: Sqlite3NIF.prepare(conn, sql)
@@ -414,11 +414,12 @@ defmodule Exqlite.Sqlite3 do
   @doc """
   Fetches all rows from the database matching the statement.
 
-    ## Examples
-    iex> {:ok, conn} = Exqlite.Sqlite3.open("my.db")
-    iex> {:ok, stmt} = Exqlite.Sqlite3.prepare(conn, "SELECT * FROM items")
-    iex> {:ok, rows} = Exqlite.Sqlite3.fetch_all(conn, stmt)     
-    {:ok, []}
+  ## Examples
+
+      {:ok, conn} = Exqlite.Sqlite3.open("my.db")
+      {:ok, stmt} = Exqlite.Sqlite3.prepare(conn, "SELECT * FROM items")
+      {:ok, rows} = Exqlite.Sqlite3.fetch_all(conn, stmt)
+      {:ok, []}
   """
   @spec fetch_all(db(), statement()) :: {:ok, [row()]} | {:error, reason()}
   def fetch_all(conn, statement) do
