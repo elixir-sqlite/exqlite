@@ -189,15 +189,15 @@ defmodule Exqlite.Sqlite3 do
   def changes(conn), do: Sqlite3NIF.changes(conn)
 
   @doc """
-  Prepare an SQL statement.
-  Takes a connection to the database as the first argument,
-  and a string of an SQL statement as second argument.
+    Prepare an SQL statement.
+    Takes a connection to the database as the first argument,
+    and a string of an SQL statement as second argument.
 
-  ## Examples
+    ## Examples
 
-      iex> {:ok, conn} = Exqlite.Sqlite3.open("my.db")
-      iex>  {:ok, stmt} = Exqlite.Sqlite3.prepare(conn, "SELECT * FROM items")
-"""
+        iex> {:ok, conn} = Exqlite.Sqlite3.open("my.db")
+        iex>  {:ok, stmt} = Exqlite.Sqlite3.prepare(conn, "SELECT * FROM items")
+  """
   @spec prepare(db(), String.t()) :: {:ok, statement()} | {:error, reason()}
   def prepare(conn, sql), do: Sqlite3NIF.prepare(conn, sql)
 
