@@ -188,6 +188,16 @@ defmodule Exqlite.Sqlite3 do
   @spec changes(db()) :: {:ok, integer()} | {:error, reason()}
   def changes(conn), do: Sqlite3NIF.changes(conn)
 
+  @doc """
+  Prepare an SQL statement.
+  Takes a connection to the database as the first argument,
+  and a string of an SQL statement as second argument.
+
+  ## Examples
+
+      iex> {:ok, conn} = Exqlite.Sqlite3.open("my.db")
+      iex>  {:ok, stmt} = Exqlite.Sqlite3.prepare(conn, "SELECT * FROM items")
+"""
   @spec prepare(db(), String.t()) :: {:ok, statement()} | {:error, reason()}
   def prepare(conn, sql), do: Sqlite3NIF.prepare(conn, sql)
 
@@ -401,6 +411,15 @@ defmodule Exqlite.Sqlite3 do
     end
   end
 
+  @doc """
+  Fetches all rows from the database matching the statement.
+
+    ## Examples
+    iex> {:ok, conn} = Exqlite.Sqlite3.open("my.db")
+    iex> {:ok, stmt} = Exqlite.Sqlite3.prepare(conn, "SELECT * FROM items")
+    iex> {:ok, rows} = Exqlite.Sqlite3.fetch_all(conn, stmt)     
+    {:ok, []}
+  """
   @spec fetch_all(db(), statement()) :: {:ok, [row()]} | {:error, reason()}
   def fetch_all(conn, statement) do
     # Should this be done in the NIF? It can be _much_ faster to build a list
